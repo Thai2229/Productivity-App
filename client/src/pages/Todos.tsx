@@ -13,6 +13,7 @@ import {
   type Todo,
   type TodoDraft,
 } from '../lib/todos'
+import { expiryLabel, isExpiredTodo, msUntilExpiry, visibleTodos } from '../lib/todoExpiry'
 import '../todos.css'
 
 type LoadState = 'loading' | 'ready' | 'error'
@@ -117,6 +118,7 @@ function TodoForm({ initial, onSave, onCancel }: FormProps) {
 
 type ItemProps = {
   todo: Todo
+  now: Date
   onMove: () => void
   onEdit: () => void
   onDelete: () => void
@@ -124,7 +126,7 @@ type ItemProps = {
 
 // One task. Current tasks have an empty circle to mark them done;
 // past tasks have a filled one, and clicking it brings them back.
-function TodoItem({ todo, onMove, onEdit, onDelete }: ItemProps) {
+function TodoItem({ todo, now, onMove, onEdit, onDelete }: ItemProps) {
   const [expanded, setExpanded] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const isPast = todo.status === 'PAST'
@@ -136,6 +138,12 @@ function TodoItem({ todo, onMove, onEdit, onDelete }: ItemProps) {
     moveLabel = 'Move "' + todo.title + '" back to current'
     itemClass = 'todo-item todo-item-past'
     moveText = 'Move to current'
+  }
+
+  let doneText = doneLabel(todo.completedAt)
+  const left = msUntilExpiry(todo, now)
+  if (left !== null) {
+    doneText = doneText + ' · ' + expiryLabel(left)
   }
 
   let badge = null
@@ -178,7 +186,7 @@ function TodoItem({ todo, onMove, onEdit, onDelete }: ItemProps) {
               {expandText}
             </button>
           )}
-          {isPast && <span className="todo-done-date">{doneLabel(todo.completedAt)}</span>}
+          {isPast && <span className="todo-done-date">{doneText}</span>}
           <span className="todo-actions-spacer" />
           <button type="button" className="btn btn-ghost btn-small" onClick={onMove}>
             {moveText}
@@ -216,10 +224,12 @@ export default function Todos() {
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Todo | null>(null)
   const [actionError, setActionError] = useState('')
+  const [now, setNow] = useState(() => new Date())
 
   function load() {
     listTodos()
       .then((rows) => {
+        setNow(new Date())
         setTodos(rows)
         setLoadState('ready')
       })
@@ -229,6 +239,50 @@ export default function Todos() {
   useEffect(() => {
     load()
   }, [])
+
+  // Keeps `now` fresh: wakes at the soonest expiry (at most a minute away, so the
+  // "clears in" hints stay current), drops cleared tasks from view, then reloads so the
+  // server deletes them too. Also re-checks when the tab becomes visible again.
+  useEffect(() => {
+    if (loadState !== 'ready') {
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let last = new Date()
+
+    function tick() {
+      clearTimeout(timer)
+      const at = new Date()
+      setNow(at)
+      if (todos.some((todo) => isExpiredTodo(todo, at) && !isExpiredTodo(todo, last))) {
+        // Only asks the server to clear them; the list on screen already hides them, and
+        // replacing it here could undo a move or delete made while this was loading
+        listTodos().catch(() => {})
+      }
+      last = at
+      let delay = 60 * 1000
+      for (const todo of todos) {
+        const left = msUntilExpiry(todo, at)
+        if (left !== null && left > 0 && left < delay) {
+          delay = left
+        }
+      }
+      timer = setTimeout(tick, delay)
+    }
+
+    function onVisible() {
+      if (document.visibilityState === 'visible') {
+        tick()
+      }
+    }
+
+    tick()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [todos, loadState])
 
   function replaceTodo(saved: Todo) {
     setTodos((rows) => rows.map((row) => {
@@ -273,12 +327,17 @@ export default function Todos() {
       status = 'CURRENT'
       completedAt = null
     }
+    setNow(new Date())
     replaceTodo({ ...todo, status, completedAt })
     try {
       replaceTodo(await updateTodo(todo.id, { status }))
     } catch (error) {
       replaceTodo(todo)
       setActionError('Could not move that task: ' + (error as Error).message)
+      // The server may have just cleared it (clocks can differ a little), so resync
+      if ((error as Error).message === 'Task not found') {
+        load()
+      }
     }
   }
 
@@ -290,6 +349,9 @@ export default function Todos() {
     } catch (error) {
       setTodos((rows) => [...rows, todo])
       setActionError('Could not delete that task: ' + (error as Error).message)
+      if ((error as Error).message === 'Task not found') {
+        load()
+      }
     }
   }
 
@@ -314,11 +376,12 @@ export default function Todos() {
     )
   }
 
-  const current = sortCurrent(todos.filter((todo) => todo.status === 'CURRENT'))
-  const past = sortPast(todos.filter((todo) => todo.status === 'PAST'))
+  const shown = visibleTodos(todos, now)
+  const current = sortCurrent(shown.filter((todo) => todo.status === 'CURRENT'))
+  const past = sortPast(shown.filter((todo) => todo.status === 'PAST'))
 
   let subtitle = current.length + ' open · ' + past.length + ' done'
-  if (todos.length === 0) {
+  if (shown.length === 0) {
     subtitle = 'No tasks yet'
   }
 
@@ -329,6 +392,7 @@ export default function Todos() {
           <TodoItem
             key={todo.id}
             todo={todo}
+            now={now}
             onMove={() => moveTodo(todo)}
             onEdit={() => openEdit(todo)}
             onDelete={() => removeTodo(todo)}

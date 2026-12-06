@@ -2,12 +2,33 @@ import { Router } from 'express'
 import { TodoStatus } from '../../generated/prisma/client.js'
 import { prisma } from '../lib/prisma.js'
 import { perUserLimit, requireUser } from '../lib/session.js'
+import { purgeExpiredTodos, type TodoExpiryStore } from '../lib/todoExpiry.js'
 
 export const todosRouter = Router()
 
 // Logged-in users only, and at most 120 requests a minute each
 todosRouter.use(requireUser)
 todosRouter.use(perUserLimit())
+
+const expiryStore: TodoExpiryStore = {
+  async deleteExpired(userId, cutoff) {
+    const result = await prisma.todo.deleteMany({
+      where: { userId, status: TodoStatus.PAST, completedAt: { lte: cutoff } },
+    })
+    return result.count
+  },
+}
+
+// Past tasks are deleted a day after they were completed. This runs when the user next makes
+// a request (no scheduled job), and a failure here never blocks the request.
+todosRouter.use(async (_request, response, next) => {
+  try {
+    await purgeExpiredTodos(expiryStore, response.locals.userId, new Date())
+  } catch (error) {
+    console.error(error)
+  }
+  next()
+})
 
 const MAX_TODOS = 500
 const MAX_TITLE = 120
