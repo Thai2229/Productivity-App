@@ -1,4 +1,17 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type Announcements,
+  type DragEndEvent,
+  type Modifier,
+} from '@dnd-kit/core'
+import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 import {
   HABIT_ICONS,
   HABIT_ICON_NAMES,
@@ -13,9 +26,76 @@ import {
   type Habit,
   type HabitDraft,
 } from '../lib/habits'
+import { HABIT_ORDER_KEY, applyHabitOrder, moveHabitId, parseSavedHabitOrder } from '../lib/habitOrder'
 import HabitDetail from '../components/HabitDetail'
 import { CheckIcon, HabitIcon } from '../components/HabitIcons'
 import '../habits.css'
+
+// Rows only slide up and down while being dragged
+const verticalOnly: Modifier = ({ transform }) => ({ ...transform, x: 0 })
+
+function loadHabitOrder(): string[] {
+  try {
+    return parseSavedHabitOrder(localStorage.getItem(HABIT_ORDER_KEY))
+  } catch {
+    return []
+  }
+}
+
+function saveHabitOrder(order: string[]) {
+  try {
+    localStorage.setItem(HABIT_ORDER_KEY, JSON.stringify(order))
+  } catch {
+    // storage is unavailable, so the order just won't be remembered
+  }
+}
+
+// Other rows glide into place; with reduced motion they jump
+function slideTiming() {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    return { duration: 0, easing: 'linear' }
+  }
+  return { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
+}
+
+// One habit row that can be dragged by its handle only
+function SortableRow({ id, className, handleLabel, children }: {
+  id: string
+  className: string
+  handleLabel: string
+  children: ReactNode
+}) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
+    id,
+    transition: slideTiming(),
+  })
+  let rowClass = className + ' habit-row-sortable'
+  if (isDragging) {
+    rowClass = rowClass + ' habit-row-dragging'
+  }
+  return (
+    <li ref={setNodeRef} className={rowClass} style={{ transform: CSS.Translate.toString(transform), transition }}>
+      <button
+        type="button"
+        ref={setActivatorNodeRef}
+        className="habit-handle"
+        aria-label={handleLabel}
+        {...attributes}
+        {...listeners}
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="5.5" cy="3.5" r="1.1" />
+          <circle cx="10.5" cy="3.5" r="1.1" />
+          <circle cx="5.5" cy="8" r="1.1" />
+          <circle cx="10.5" cy="8" r="1.1" />
+          <circle cx="5.5" cy="12.5" r="1.1" />
+          <circle cx="10.5" cy="12.5" r="1.1" />
+        </svg>
+      </button>
+      {children}
+    </li>
+  )
+}
 
 type LoadState = 'loading' | 'ready' | 'error'
 
@@ -145,6 +225,15 @@ export default function Habits() {
   const [editing, setEditing] = useState<Habit | null>(null)
   const [actionError, setActionError] = useState('')
   const [selectedId, setSelectedId] = useState('')
+  const [savedOrder, setSavedOrder] = useState(loadHabitOrder)
+  const [reordering, setReordering] = useState(false)
+
+  const sensors = useSensors(
+    // Small distance so a press on the handle that doesn't move is not a drag
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    // Keyboard: focus a handle, Space or Enter to pick up, arrows to move, Space or Enter to drop, Escape to cancel
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
 
   async function load() {
     try {
@@ -229,6 +318,57 @@ export default function Habits() {
     }
   }
 
+  const orderedHabits = applyHabitOrder(habits, savedOrder)
+
+  function habitName(id: unknown) {
+    const found = habits.find((habit) => habit.id === id)
+    if (found) {
+      return found.name
+    }
+    return 'Habit'
+  }
+
+  function position(id: unknown) {
+    return 'position ' + (orderedHabits.findIndex((habit) => habit.id === id) + 1) + ' of ' + orderedHabits.length
+  }
+
+  const announcements: Announcements = {
+    onDragStart({ active }) {
+      return 'Picked up ' + habitName(active.id) + '. ' + habitName(active.id) + ' is now ' + position(active.id) + '.'
+    },
+    onDragOver({ active, over }) {
+      // Picking up also reports "over itself": skip that so "Picked up..." is not replaced
+      if (over && over.id !== active.id) {
+        return habitName(active.id) + ' is now ' + position(over.id) + '.'
+      }
+    },
+    onDragEnd({ active, over }) {
+      if (over) {
+        return 'Dropped ' + habitName(active.id) + ' in ' + position(over.id) + '.'
+      }
+      return 'Dropped ' + habitName(active.id) + '. It stays where it was.'
+    },
+    onDragCancel({ active }) {
+      return 'Cancelled. ' + habitName(active.id) + ' is back in ' + position(active.id) + '.'
+    },
+  }
+
+  let listClass = 'habit-rows'
+  if (reordering) {
+    listClass = 'habit-rows habit-rows-reordering'
+  }
+
+  function handleDragEnd(event: DragEndEvent) {
+    setReordering(false)
+    const { active, over } = event
+    if (!over || active.id === over.id) {
+      return
+    }
+    const next = moveHabitId(orderedHabits.map((habit) => habit.id), String(active.id), String(over.id))
+    setSavedOrder(next)
+    saveHabitOrder(next)
+  }
+
   if (loadState === 'loading') {
     return <p className="auth-loading">Loading your habits…</p>
   }
@@ -260,8 +400,8 @@ export default function Habits() {
       selected = habit
     }
   }
-  if (!selected && habits.length > 0) {
-    selected = habits[0]
+  if (!selected && orderedHabits.length > 0) {
+    selected = orderedHabits[0]
   }
 
   return (
@@ -320,8 +460,23 @@ export default function Habits() {
               })}
             </div>
 
-            <ul className="habit-rows">
-              {habits.map((habit) => {
+            <DndContext
+              sensors={sensors}
+              collisionDetection={closestCenter}
+              modifiers={[verticalOnly]}
+              onDragStart={() => setReordering(true)}
+              onDragEnd={handleDragEnd}
+              onDragCancel={() => setReordering(false)}
+              accessibility={{
+                announcements,
+                screenReaderInstructions: {
+                  draggable: 'To move this habit, press Space or Enter, use the arrow keys, then press Space or Enter again to drop it. Press Escape to cancel.',
+                },
+              }}
+            >
+            <SortableContext items={orderedHabits.map((habit) => habit.id)} strategy={verticalListSortingStrategy}>
+            <ul className={listClass}>
+              {orderedHabits.map((habit) => {
                 const streak = streakFor(habit.checks)
                 let streakClass = 'habit-meta-item'
                 if (streak === 0) {
@@ -334,7 +489,7 @@ export default function Habits() {
                 }
 
                 return (
-                  <li key={habit.id} className={rowClass}>
+                  <SortableRow key={habit.id} id={habit.id} className={rowClass} handleLabel={'Reorder ' + habit.name}>
                     <button
                       type="button"
                       className="habit-select"
@@ -393,10 +548,12 @@ export default function Habits() {
                         <path d="M10.5 2.8l2.7 2.7-7.6 7.6H2.9v-2.7z" />
                       </svg>
                     </button>
-                  </li>
+                  </SortableRow>
                 )
               })}
             </ul>
+            </SortableContext>
+            </DndContext>
           </div>
 
           <HabitDetail key={selected.id} habit={selected} habits={habits} />

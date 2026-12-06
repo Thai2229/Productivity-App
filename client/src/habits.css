@@ -265,6 +265,79 @@
   color: var(--muted);
 }
 
+/* Drag to reorder: the grip is the only place a drag starts, so checks, edit and selection still work */
+.habit-row-sortable {
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  position: relative;
+  background: var(--bg);
+  transition: box-shadow 0.18s ease, scale 0.18s ease, background-color 0.18s ease;
+}
+
+.habit-row-sortable.habit-row-selected {
+  background: var(--surface);
+}
+
+.habit-row-sortable.habit-row-dragging {
+  z-index: 1;
+  scale: 1.01;
+  background: var(--raised);
+  box-shadow: var(--shadow-pop);
+}
+
+.habit-rows-reordering {
+  cursor: grabbing;
+}
+
+.habit-rows-reordering .habit-days,
+.habit-rows-reordering .habit-edit,
+.habit-rows-reordering .habit-select,
+.habit-rows-reordering .habit-name {
+  pointer-events: none;
+}
+
+.habit-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: var(--control-h);
+  margin-left: calc(var(--space-2) * -1);
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  transition: color 0.15s, background-color 0.15s;
+}
+
+.habit-handle svg {
+  width: 1rem;
+  height: 1rem;
+  fill: currentColor;
+}
+
+.habit-row:hover .habit-handle,
+.habit-handle:hover,
+.habit-handle:focus-visible {
+  color: var(--ink);
+}
+
+.habit-handle:hover {
+  background: var(--surface-2);
+}
+
+.habit-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.habit-rows-reordering .habit-handle,
+.habit-row-dragging .habit-handle {
+  cursor: grabbing;
+}
+
 /* Small marks used by the landing preview */
 .habit-meta-icon {
   width: 0.8125rem;
@@ -497,6 +570,11 @@
 }
 
 @media (pointer: coarse) {
+  .habit-handle {
+    width: var(--control-h);
+    margin-left: calc(var(--space-3) * -1);
+  }
+
   .day-dot {
     --dot-size: var(--control-h);
   }
@@ -505,6 +583,8 @@
 @media (prefers-reduced-motion: reduce) {
   .day-dot,
   .habit-edit,
+  .habit-row-sortable,
+  .habit-handle,
   .icon-choice {
     transition: none;
   }
@@ -539,11 +619,19 @@
     padding: var(--space-3);
   }
 
+  .habit-row-sortable .habit-edit {
+    grid-column: 4;
+  }
+
   .habit-days {
     grid-column: 1 / -1;
     grid-row: 2;
     grid-template-columns: repeat(7, 1fr);
     width: 100%;
+  }
+
+  .habit-row-sortable {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
   }
 
   .habit-edit {
